@@ -50,10 +50,4 @@ jobs:
           path: output/final_short.mp4
           retention-days: 7
 
-      - name: Commit updated script queue
-        run: |
-          git config user.name "yt-shorts-bot"
-          git config user.email "bot@localhost"
-          git add scripts/scripts.json
-          git diff --staged --quiet || git commit -m "Mark script as used [skip ci]"
-          git push
+
