@@ -6,20 +6,40 @@ on:
 jobs:
   video-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install FFmpeg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg imagemagick fonts-dejavu-core
 
-      - name: Check Python
-        run: python3 --version
+      - name: Configure ImageMagick
+        run: |
+          if [ -f /etc/ImageMagick-6/policy.xml ]; then
+            sudo sed -i 's/rights="none" pattern="@\*"/rights="read" pattern="@*"/' /etc/ImageMagick-6/policy.xml
+          fi
 
-      - name: Check FFmpeg
-        run: ffmpeg -version
+      - name: Install Python libraries
+        run: python -m pip install -r requirements.txt
 
-      - name: Check project files
-        run: ls -la
+      - name: Generate YouTube Short
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TTS_VOICE: ${{ vars.TTS_VOICE }}
+          TTS_MODEL: ${{ vars.TTS_MODEL }}
+        run: python main.py
+
+      - name: Save generated video
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTube-Short
+          path: output/final_short.mp4
+          retention-days: 7
+          if-no-files-found: error
