@@ -1,0 +1,19 @@
+name: Video Pipeline Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  video-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Python
+        run: python3 --version
+
+      - name: Check FFmpeg
+        run: ffmpeg -version
+
+      - name: Check project files
+        run: ls -la
