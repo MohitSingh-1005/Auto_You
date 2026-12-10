@@ -14,9 +14,9 @@ except ImportError:
     HAS_GENAI = False
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-VOICE_NAME = os.environ.get("TTS_VOICE", "Aoede")  # Default to Aoede
-MODEL_NAME = os.environ.get("TTS_MODEL", "gemini-3.1-flash-tts-preview")
-EDGE_VOICE = os.environ.get("EDGE_TTS_VOICE", "en-US-AndrewNeural")
+VOICE_NAME = os.environ.get("TTS_VOICE") or "Aoede"
+MODEL_NAME = os.environ.get("TTS_MODEL") or "gemini-3.1-flash-tts-preview"
+EDGE_VOICE = os.environ.get("EDGE_TTS_VOICE") or "en-US-AndrewNeural"
 
 
 class AudioGenerator:
