@@ -1,4 +1,5 @@
 import os
+import subprocess
 import asyncio
 import mimetypes
 import struct
@@ -103,19 +104,31 @@ class AudioGenerator:
 
         if not audio_data:
             raise RuntimeError("No audio data returned from Gemini TTS API")
+                    mime = (mime_type or "audio/L16;rate=24000").lower()
 
-        file_extension = mimetypes.guess_extension(mime_type) if mime_type else None
-        
-        if file_extension is None:
+        if mime.startswith(("audio/l16", "audio/pcm")):
             audio_data = self._convert_to_wav(audio_data, mime_type or "audio/L16;rate=24000")
-            
-        with open(output_path, "wb") as f:
-            f.write(audio_data)
-        print(f"Gemini voiceover saved to: {output_path}")
 
-    async def _generate_edge_async(self, text: str, output_path: str):
-        communicate = edge_tts.Communicate(text, EDGE_VOICE)
-        await communicate.save(output_path)
+        temp_path = output_path + ".source"
+
+        with open(temp_path, "wb") as f:
+            f.write(audio_data)
+
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", temp_path,
+                    "-c:a", "libmp3lame",
+                    "-b:a", "192k",
+                    output_path
+                ],
+                check=True
+            )
+        finally:
+            os.remove(temp_path)
+
+        print(f"Gemini voiceover saved to: {output_path}")
 
     def _convert_to_wav(self, audio_data: bytes, mime_type: str) -> bytes:
         parameters = self._parse_audio_mime_type(mime_type)
