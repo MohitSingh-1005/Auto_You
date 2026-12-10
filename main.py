@@ -110,16 +110,16 @@ def main():
         temp_files.append(output_path)
         print(f"  Video saved: {output_path}")
 
-        print("\n[6/6] Uploading to YouTube...")
-        uploader = YouTubeUploader()
-        uploader.upload(
-            video_path=output_path,
-            title=content["title"],
-            description=content["description"],
-            tags=content["tags"],
+        print("\n[6/6] Test mode - YouTube upload skipped")
+
+        os.makedirs("output", exist_ok=True)
+
+        shutil.copy2(
+            output_path,
+            "output/final_short.mp4"
         )
 
-        print("\nDone! Video uploaded successfully.")
+        print("\nSUCCESS! Video generated successfully.")
 
     except Exception as e:
         print(f"\nError: {e}", file=sys.stderr)
