@@ -43,6 +43,12 @@ jobs:
           TTS_MODEL: ${{ vars.TTS_MODEL }}
         run: |
           python main.py
+                - name: Save generated video
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTube-Short
+          path: output/final_short.mp4
+          retention-days: 7
 
       - name: Commit updated script queue
         run: |
