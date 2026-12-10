@@ -1,9 +1,6 @@
 name: YouTube Shorts Automation
 
 on:
-  schedule:
-    - cron: "44 8 * * *"
-    - cron: "47 16 * * *"
   workflow_dispatch:
 
 jobs:
