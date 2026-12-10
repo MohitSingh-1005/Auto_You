@@ -20,7 +20,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg imagemagick fonts-dejavu-core
 
-      - name: Configure ImageMagick policy (allow text rendering)
+      - name: Configure ImageMagick policy
         run: |
           if [ -f /etc/ImageMagick-6/policy.xml ]; then
             sudo sed -i 's/rights="none" pattern="@\*"/rights="read" pattern="@*"/' /etc/ImageMagick-6/policy.xml
@@ -32,19 +32,16 @@ jobs:
 
       - name: Run automation pipeline
         env:
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TTS_VOICE: ${{ vars.TTS_VOICE }}
           TTS_MODEL: ${{ vars.TTS_MODEL }}
         run: |
           python main.py
-                - name: Save generated video
+
+      - name: Save generated video
         uses: actions/upload-artifact@v4
         with:
           name: YouTube-Short
           path: output/final_short.mp4
           retention-days: 7
-
-
+          if-no-files-found: error
