@@ -1,11 +1,23 @@
 [
   {
     "id": 1,
-    "title": "",
-    "description": "",
-    "tags": [],
-    "voiceover_script": "",
-    "visual_keywords": [],
+    "title": "3 Mind-Blowing Space Facts! #shorts",
+    "description": "Discover three amazing facts about space, the Sun and the universe. Subscribe for more interesting science facts! #space #facts #shorts",
+    "tags": [
+      "space",
+      "science",
+      "universe",
+      "amazing facts",
+      "shorts"
+    ],
+    "voiceover_script": "Did you know these three incredible facts about space? Number one. Sunlight takes approximately eight minutes and twenty seconds to reach Earth. Number two. A day on Venus is longer than its year. Number three. Sound cannot travel through the vacuum of space. Follow for more amazing facts about our universe!",
+    "visual_keywords": [
+      "NASA",
+      "Earth",
+      "Sun",
+      "Venus",
+      "Space"
+    ],
     "used": false
   }
 ]
