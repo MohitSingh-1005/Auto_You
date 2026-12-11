@@ -1,7 +1,7 @@
 import os
 import re
-import time
 import json
+import time
 import hashlib
 import tempfile
 import requests
@@ -9,35 +9,34 @@ import requests
 from PIL import Image
 from src.visual_fallback import VisualFallback
 
-
-API_URL = "https://commons.wikimedia.org/w/api.php"
+WIKI_API = "https://commons.wikimedia.org/w/api.php"
+NASA_API = "https://images-api.nasa.gov/search"
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
 
 MAX_SIZE = 60 * 1024 * 1024
 
-HEADERS = {
-    "User-Agent": (
-        "AutoYou-MohitSingh/4.0 "
-        "(https://github.com/MohitSingh-1005/Auto_You)"
-    )
-}
-
 LICENSES = {
-    "cc0",
-    "cc0 1.0",
-    "public domain"
+    "cc0", "cc0 1.0", "public domain", "pdm"
 }
 
 BLOCKED = {
     "logo", "flag", "banner", "interview",
-    "conference", "ceremony", "aircraft",
-    "airplane", "watermark", "naca"
+    "conference", "ceremony", "watermark",
+    "airplane", "aircraft", "naca"
+}
+
+SPACE_WORDS = {
+    "space", "planet", "earth", "moon",
+    "sun", "mars", "venus", "jupiter",
+    "saturn", "galaxy", "nebula", "asteroid",
+    "universe", "solar", "mercury", "neptune"
 }
 
 STOP_WORDS = {
-    "animation", "animated", "background",
-    "cinematic", "footage", "video",
-    "3d", "4k", "hd", "realistic",
-    "the", "and", "with", "of", "in"
+    "animation", "animated", "footage",
+    "cinematic", "background", "video",
+    "the", "and", "with", "of", "in",
+    "3d", "4k", "hd"
 }
 
 
@@ -45,97 +44,99 @@ class VideoDownloader:
 
     def __init__(self):
         self.session = requests.Session()
-        self.session.headers.update(HEADERS)
-        self.rate_limited = False
+
+        self.session.headers.update({
+            "User-Agent": (
+                "AutoYou/5.0 "
+                "(https://github.com/MohitSingh-1005/Auto_You)"
+            )
+        })
+
+        self.disabled = set()
         self.seen = set()
 
-    def build_queries(self, keyword):
+    def words(self, text):
+        return set(
+            re.findall(r"[a-z0-9]+", text.lower())
+        ) - STOP_WORDS
 
-        keyword = str(keyword).lower().strip()
+    def relevant(self, title, keyword):
 
-        words = re.findall(r"[a-z0-9]+", keyword)
+        title_words = self.words(title)
+        query_words = self.words(keyword)
 
-        clean = [
-            word for word in words
-            if word not in STOP_WORDS
-        ]
+        if title_words & BLOCKED:
+            return False
 
-        queries = [
-            " ".join(clean),
-            keyword
-        ]
+        if not query_words:
+            return False
 
-        return list(dict.fromkeys(
-            q for q in queries if q
-        ))
+        matches = title_words & query_words
 
-    def search(self, query, media_type):
+        return len(matches) >= max(
+            1, (len(query_words) + 1) // 2
+        )
 
-        if self.rate_limited:
-            return []
+    def get_json(self, provider, url, params):
 
-        print(f"Searching {media_type}: {query}")
-
-        params = {
-            "action": "query",
-            "generator": "search",
-            "gsrsearch": f"{query} filetype:{media_type}",
-            "gsrnamespace": 6,
-            "gsrlimit": 15,
-            "prop": "imageinfo",
-            "iiprop": "url|mime|size|extmetadata",
-            "format": "json"
-        }
-
-        if media_type == "bitmap":
-            params["iiurlwidth"] = 960
+        if provider in self.disabled:
+            return {}
 
         try:
-
             response = self.session.get(
-                API_URL,
+                url,
                 params=params,
-                timeout=25
+                timeout=20
             )
 
-            if response.status_code == 429:
-                self.rate_limited = True
-                print("Wikimedia rate limit reached")
-                return []
+            if response.status_code in (403, 429):
+                self.disabled.add(provider)
+                print(provider, "temporarily unavailable")
+                return {}
 
             response.raise_for_status()
 
-            data = response.json()
+            time.sleep(1)
 
-            if "error" in data:
-                print("API error:", data["error"])
-                return []
+            return response.json()
+
+        except Exception as error:
+            print(provider, "error:", error)
+            return {}
+
+    def search_wikimedia(self, keyword):
+
+        results = []
+
+        for media_type in ("video", "bitmap"):
+
+            data = self.get_json(
+                "wikimedia",
+                WIKI_API,
+                {
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": (
+                        f"{keyword} filetype:{media_type}"
+                    ),
+                    "gsrnamespace": 6,
+                    "gsrlimit": 15,
+                    "prop": "imageinfo",
+                    "iiprop": "url|mime|size|extmetadata",
+                    "iiurlwidth": 960,
+                    "format": "json"
+                }
+            )
 
             pages = data.get(
                 "query", {}
             ).get("pages", {})
 
-            results = []
-
-            query_words = set(
-                re.findall(r"[a-z0-9]+", query.lower())
-            ) - STOP_WORDS
-
             for page in pages.values():
 
                 title = page.get("title", "")
 
-                title_words = set(
-                    re.findall(
-                        r"[a-z0-9]+",
-                        title.lower()
-                    )
-                )
-
-                if title_words & BLOCKED:
-                    continue
-
-                if not title_words & query_words:
+                if not self.relevant(title, keyword):
                     continue
 
                 info = page.get("imageinfo", [])
@@ -145,9 +146,7 @@ class VideoDownloader:
 
                 item = info[0]
 
-                metadata = item.get(
-                    "extmetadata", {}
-                )
+                metadata = item.get("extmetadata", {})
 
                 license_name = metadata.get(
                     "LicenseShortName", {}
@@ -156,30 +155,21 @@ class VideoDownloader:
                 if license_name not in LICENSES:
                     continue
 
-                media_id = page.get("pageid")
-
-                if media_id in self.seen:
-                    continue
-
-                width = item.get("width", 0)
-                height = item.get("height", 0)
-
-                if min(width, height) < 250:
-                    continue
-
                 mime = item.get("mime", "")
 
-                if media_type == "video":
+                if min(
+                    item.get("width", 0),
+                    item.get("height", 0)
+                ) < 250:
+                    continue
 
-                    if mime not in (
-                        "video/mp4", "video/webm"
-                    ):
-                        continue
+                if mime in ("video/mp4", "video/webm"):
 
                     if item.get("size", 0) > MAX_SIZE:
                         continue
 
-                    url = item.get("url", "")
+                    url = item.get("url")
+                    kind = "video"
 
                     ext = (
                         ".webm"
@@ -187,72 +177,160 @@ class VideoDownloader:
                         else ".mp4"
                     )
 
-                else:
-
-                    if mime not in (
-                        "image/jpeg",
-                        "image/png",
-                        "image/svg+xml"
-                    ):
-                        continue
+                elif mime in (
+                    "image/jpeg",
+                    "image/png",
+                    "image/svg+xml"
+                ):
 
                     url = item.get("thumburl")
 
-                    if not url:
-                        if mime == "image/svg+xml":
-                            continue
+                    if not url and mime != "image/svg+xml":
+                        url = item.get("url")
 
-                        url = item.get("url", "")
+                    kind = "image"
+                    ext = ".jpg"
 
-                    ext = (
-                        ".jpg"
-                        if mime == "image/jpeg"
-                        else ".png"
-                    )
-
-                if not url:
+                else:
                     continue
 
-                score = len(
-                    title_words & query_words
-                )
+                if url:
+                    results.append({
+                        "url": url,
+                        "title": title,
+                        "ext": ext,
+                        "media_type": kind,
+                        "provider": "wikimedia",
+                        "license": license_name,
+                        "source": item.get(
+                            "descriptionurl", ""
+                        )
+                    })
 
-                results.append({
-                    "id": media_id,
-                    "title": title,
-                    "url": url,
-                    "ext": ext,
-                    "license": license_name,
-                    "source": item.get(
-                        "descriptionurl", ""
-                    ),
-                    "score": score
-                })
+        return results
 
-            results.sort(
-                key=lambda item: item["score"],
-                reverse=True
+    def search_openverse(self, keyword):
+
+        data = self.get_json(
+            "openverse",
+            OPENVERSE_API,
+            {
+                "q": keyword,
+                "license": "cc0,pdm",
+                "page_size": 15
+            }
+        )
+
+        results = []
+
+        for item in data.get("results", []):
+
+            title = item.get("title") or ""
+
+            if not self.relevant(title, keyword):
+                continue
+
+            license_name = (
+                item.get("license") or ""
+            ).lower()
+
+            if license_name not in LICENSES:
+                continue
+
+            url = (
+                item.get("thumbnail")
+                or item.get("url")
             )
 
-            print("Eligible media:", len(results))
+            if not url:
+                continue
 
-            time.sleep(1)
+            results.append({
+                "url": url,
+                "title": title,
+                "ext": ".jpg",
+                "media_type": "image",
+                "provider": "openverse",
+                "license": license_name,
+                "source": item.get(
+                    "foreign_landing_url", ""
+                )
+            })
 
-            return results
+        return results
 
-        except Exception as error:
+    def search_nasa(self, keyword):
 
-            print("Search error:", error)
-            return []
+        data = self.get_json(
+            "nasa",
+            NASA_API,
+            {
+                "q": keyword,
+                "media_type": "image",
+                "page_size": 15
+            }
+        )
+
+        results = []
+
+        for item in data.get(
+            "collection", {}
+        ).get("items", []):
+
+            details = item.get("data", [])
+
+            if not details:
+                continue
+
+            detail = details[0]
+
+            title = detail.get("title", "")
+
+            if not self.relevant(title, keyword):
+                continue
+
+            links = item.get("links", [])
+
+            if not links:
+                continue
+
+            url = links[0].get("href")
+
+            if not url:
+                continue
+
+            nasa_id = detail.get("nasa_id", "")
+
+            results.append({
+                "url": url,
+                "title": title,
+                "ext": ".jpg",
+                "media_type": "image",
+                "provider": "nasa",
+                "license": "NASA usage review required",
+                "source": (
+                    "https://images.nasa.gov/details/"
+                    + nasa_id
+                )
+            })
+
+        return results
 
     def download(self, item, output_dir):
 
-        if self.rate_limited:
+        url = item["url"]
+
+        if url in self.seen:
+            return None
+
+        provider = item["provider"]
+
+        if provider in self.disabled:
             return None
 
         digest = hashlib.sha256(
-            item["url"].encode()
-        ).hexdigest()[:12]
+            url.encode()
+        ).hexdigest()[:14]
 
         path = os.path.join(
             output_dir,
@@ -260,28 +338,17 @@ class VideoDownloader:
         )
 
         try:
-
             with self.session.get(
-                item["url"],
+                url,
                 stream=True,
-                timeout=(15, 60)
+                timeout=(10, 45)
             ) as response:
 
-                if response.status_code == 429:
-
-                    self.rate_limited = True
-
-                    print("Download rate limit reached")
+                if response.status_code in (403, 429):
+                    self.disabled.add(provider)
                     return None
 
                 response.raise_for_status()
-
-                content_type = response.headers.get(
-                    "Content-Type", ""
-                ).lower()
-
-                if "text/html" in content_type:
-                    return None
 
                 size = 0
 
@@ -295,21 +362,28 @@ class VideoDownloader:
                         size += len(chunk)
 
                         if size > MAX_SIZE:
-                            raise RuntimeError("File too large")
+                            raise RuntimeError("Media too large")
 
                         file.write(chunk)
 
             if os.path.getsize(path) < 1024:
-                raise RuntimeError("Invalid media file")
+                raise RuntimeError("Invalid media")
 
-            if item["ext"] in (".jpg", ".png"):
+            if item["media_type"] == "image":
 
-                with Image.open(path) as image:
-                    image.verify()
+                with Image.open(path) as source:
+                    image = source.convert("RGB")
 
-            self.seen.add(item["id"])
+                if min(image.size) < 250:
+                    raise RuntimeError("Low resolution")
+
+                image.save(path, format="JPEG", quality=95)
+
+            self.seen.add(url)
 
             print("Downloaded:", item["title"])
+            print("Provider:", provider)
+            print("License:", item["license"])
 
             time.sleep(2)
 
@@ -317,7 +391,7 @@ class VideoDownloader:
 
         except Exception as error:
 
-            print("Download error:", error)
+            print("Download failed:", error)
 
             if os.path.exists(path):
                 os.remove(path)
@@ -326,37 +400,42 @@ class VideoDownloader:
 
     def find_media(self, keyword, output_dir):
 
-        for media_type in ("bitmap", "video"):
+        space_topic = bool(
+            self.words(keyword) & SPACE_WORDS
+        )
 
-            for query in self.build_queries(keyword):
+        providers = [
+            self.search_wikimedia,
+            self.search_openverse
+        ]
 
-                if self.rate_limited:
-                    return None
+        if space_topic:
+            providers.append(self.search_nasa)
 
-                results = self.search(
-                    query,
-                    media_type
+        for search in providers:
+
+            results = search(keyword)
+
+            for item in results[:4]:
+
+                path = self.download(
+                    item,
+                    output_dir
                 )
 
-                for item in results[:3]:
+                if path:
 
-                    path = self.download(
-                        item,
-                        output_dir
-                    )
-
-                    if path:
-
-                        return {
-                            "media_path": path,
-                            "media_type": (
-                                "video"
-                                if media_type == "video"
-                                else "image"
-                            ),
-                            "source": item["source"],
-                            "license": item["license"]
-                        }
+                    return {
+                        "media_path": path,
+                        "media_type": item["media_type"],
+                        "provider": item["provider"],
+                        "source": item["source"],
+                        "license": item["license"],
+                        "is_fallback": False,
+                        "review_required": (
+                            item["provider"] == "nasa"
+                        )
+                    }
 
         return None
 
@@ -369,19 +448,14 @@ class VideoDownloader:
 
         self.seen.clear()
 
-        print("=" * 50)
-        print("AutoYou 4.0 Scene Downloader")
-        print("=" * 50)
+        fallback_count = 0
+        content_count = 0
+
+        print("AutoYou 5.0 Multi-Source Downloader")
 
         for index, scene in enumerate(scenes):
 
             result = dict(scene)
-
-            keyword = str(
-                scene.get("visual_keyword", "")
-            ).strip()
-
-            print(f"Preparing scene {index + 1}")
 
             if scene.get("type") == "cta":
 
@@ -389,13 +463,21 @@ class VideoDownloader:
                     "media_path": None,
                     "media_type": "cta",
                     "source": None,
-                    "license": None
+                    "license": None,
+                    "is_fallback": False
                 })
 
                 manifest.append(result)
                 continue
 
-            keyword = keyword or "Amazing Facts"
+            content_count += 1
+
+            keyword = (
+                scene.get("visual_keyword")
+                or "Amazing Facts"
+            )
+
+            print(f"Scene {index + 1}: {keyword}")
 
             media = self.find_media(
                 keyword,
@@ -404,11 +486,11 @@ class VideoDownloader:
 
             if media is None:
 
-                print("Using local fallback:", keyword)
+                fallback_count += 1
 
                 path = os.path.join(
                     output_dir,
-                    f"scene_fallback_{index + 1}.jpg"
+                    f"fallback_{index + 1}.jpg"
                 )
 
                 fallback.create_visual(
@@ -419,21 +501,36 @@ class VideoDownloader:
                 media = {
                     "media_path": path,
                     "media_type": "image",
-                    "source": "Local generated graphic",
-                    "license": "Original graphic"
+                    "provider": "local",
+                    "source": "Local graphic",
+                    "license": "Original graphic",
+                    "is_fallback": True,
+                    "review_required": False
                 }
 
             result.update(media)
-
             manifest.append(result)
 
-        manifest_path = os.path.join(
-            output_dir,
-            "scene_manifest.json"
-        )
+        ratio = fallback_count / max(1, content_count)
+
+        print("Content scenes:", content_count)
+        print("Fallback scenes:", fallback_count)
+        print(f"Fallback ratio: {ratio:.0%}")
+
+        if ratio > 0.30:
+            print("QUALITY WARNING: Too many fallback graphics")
+
+        if any(
+            scene.get("review_required")
+            for scene in manifest
+        ):
+            print("LICENSE WARNING: Manual NASA media review required")
 
         with open(
-            manifest_path,
+            os.path.join(
+                output_dir,
+                "scene_manifest.json"
+            ),
             "w",
             encoding="utf-8"
         ) as file:
@@ -444,8 +541,6 @@ class VideoDownloader:
                 indent=2,
                 ensure_ascii=False
             )
-
-        print("Total prepared scenes:", len(manifest))
 
         return manifest
 
