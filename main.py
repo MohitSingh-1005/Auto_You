@@ -9,11 +9,7 @@ from src.audio import AudioGenerator
 from src.downloader import VideoDownloader
 from src.editor import VideoEditor
 from src.sound_designer import SoundDesigner
-
-CTA = (
-    "Like this video, subscribe to our channel, "
-    "and follow for more amazing facts!"
-)
+from src.script_generator import ScriptGenerator
 
 
 def main():
@@ -23,33 +19,87 @@ def main():
     try:
 
         print("=" * 50)
-        print("AutoYou 4.0 - Professional Shorts Automation")
+        print("AutoYou 6.0 - Media First Automation")
         print("=" * 50)
 
-        print("\n[1/6] Generating AI script...")
-
-        from src.script_generator import ScriptGenerator
+        print("\n[1/6] Finding real visual media...")
 
         generator = ScriptGenerator()
-        content = generator.generate()
+        downloader = VideoDownloader()
+
+        available_media = []
+        selected_topic = None
+
+        for topic, keywords in generator.get_topic_groups():
+
+            print(f"Searching topic: {topic}")
+
+            topic_media = []
+
+            for keyword in keywords:
+
+                print(f"Searching visual: {keyword}")
+
+                media = downloader.find_media(
+                    keyword,
+                    workdir
+                )
+
+                if not media:
+                    continue
+
+                if media.get("is_fallback"):
+                    continue
+
+                if media.get("review_required"):
+                    continue
+
+                path = media.get("media_path")
+
+                if not path or not os.path.isfile(path):
+                    continue
+
+                media["visual_keyword"] = keyword
+
+                topic_media.append(media)
+
+                print("Accepted visual:", keyword)
+
+                if len(topic_media) >= 6:
+                    break
+
+            if len(topic_media) >= 3:
+
+                available_media = topic_media
+                selected_topic = topic
+                break
+
+            print("Insufficient visuals. Trying another topic.")
+
+        if len(available_media) < 3:
+
+            raise RuntimeError(
+                "Not enough real visuals available. "
+                "Video generation stopped to protect quality."
+            )
+
+        print("Selected topic:", selected_topic)
+        print("Available visuals:", len(available_media))
+
+        print("\n[2/6] Generating media-based AI script...")
+
+        content = generator.generate(
+            available_media=available_media,
+            topic=selected_topic
+        )
 
         title = content["title"]
-        scenes = content.get("scenes", [])
-
-        if not scenes:
-            raise RuntimeError("No scenes generated")
-
-        if scenes[-1].get("type") != "cta":
-            scenes.append({
-                "narration": CTA,
-                "visual_keyword": "",
-                "type": "cta"
-            })
+        scenes = content["scenes"]
 
         print("Title:", title)
         print("Total scenes:", len(scenes))
 
-        print("\n[2/6] Generating scene voiceovers...")
+        print("\n[3/6] Generating synchronized voiceover...")
 
         audio_generator = AudioGenerator()
 
@@ -60,46 +110,30 @@ def main():
 
         audio_path = audio_result["audio_path"]
         audio_duration = audio_result["audio_duration"]
-        timed_scenes = audio_result["scenes"]
+        final_scenes = audio_result["scenes"]
 
         print(f"Audio duration: {audio_duration:.2f}s")
 
-        print("\n[3/6] Downloading scene-specific visuals...")
+        for scene in final_scenes:
 
-        downloader = VideoDownloader()
+            if scene.get("type") == "cta":
+                continue
 
-        manifest = downloader.download_scenes(
-            scenes=timed_scenes,
-            output_dir=workdir
-        )
+            path = scene.get("media_path")
 
-        if len(manifest) != len(timed_scenes):
-            raise RuntimeError("Scene count mismatch")
+            if not path or not os.path.isfile(path):
 
-        final_scenes = []
-
-        for index, scene in enumerate(timed_scenes):
-
-            merged = dict(scene)
-            merged.update(manifest[index])
-
-            final_scenes.append(merged)
-
-            print(
-                f"Scene {index + 1}: "
-                f"{merged['duration']:.2f}s | "
-                f"{merged.get('visual_keyword', '')}"
-            )
+                raise RuntimeError(
+                    "Required scene media is missing"
+                )
 
         print("\n[4/6] Preparing background music...")
 
         music_path = None
 
-        keywords = [
-            scene["visual_keyword"]
-            for scene in final_scenes
-            if scene.get("visual_keyword")
-        ]
+        keywords = content.get(
+            "visual_keywords", []
+        )
 
         try:
 
@@ -112,10 +146,10 @@ def main():
 
         except Exception as error:
 
-            print(f"Music unavailable: {error}")
-            print("Continuing without background music")
+            print("Background music unavailable:", error)
+            print("Continuing with voiceover only")
 
-        print("\n[5/6] Rendering synchronized video...")
+        print("\n[5/6] Rendering final video...")
 
         output_path = os.path.join(
             workdir,
@@ -133,12 +167,18 @@ def main():
         )
 
         if not os.path.isfile(output_path):
-            raise RuntimeError("Video file missing")
+
+            raise RuntimeError(
+                "Final video was not created"
+            )
 
         if os.path.getsize(output_path) < 10240:
-            raise RuntimeError("Invalid video file")
 
-        print("\n[6/6] Saving final output...")
+            raise RuntimeError(
+                "Invalid final video"
+            )
+
+        print("\n[6/6] Saving video and metadata...")
 
         os.makedirs("output", exist_ok=True)
 
@@ -151,6 +191,7 @@ def main():
             "title": title,
             "description": content.get("description", ""),
             "tags": content.get("tags", []),
+            "topic": selected_topic,
             "duration": audio_duration,
             "scenes": [
                 {
@@ -160,6 +201,7 @@ def main():
                     ),
                     "start": scene["start"],
                     "end": scene["end"],
+                    "provider": scene.get("provider"),
                     "source": scene.get("source"),
                     "license": scene.get("license")
                 }
@@ -182,7 +224,7 @@ def main():
 
         print("=" * 50)
         print("VIDEO GENERATED SUCCESSFULLY!")
-        print("AutoYou 4.0")
+        print("AutoYou 6.0")
         print("YouTube upload disabled - Test mode")
         print("=" * 50)
 
@@ -202,3 +244,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# END OF MAIN FILE
