@@ -2,6 +2,8 @@ name: AutoYou Self Improving Automation
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
 
 permissions:
   contents: read
@@ -13,7 +15,7 @@ concurrency:
 jobs:
   video-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +50,15 @@ jobs:
           QUALITY_MODEL: gemini-3.5-flash-lite
           EDGE_TTS_VOICE: en-US-AndrewNeural
         run: python main.py
+
+      - name: Upload approved video
+        if: ${{ success() && vars.AUTO_UPLOAD == 'true' }}
+        env:
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_VISIBILITY: ${{ vars.YT_VISIBILITY || 'private' }}
+        run: python publish.py
 
       - name: Save learning memory
         if: ${{ always() && hashFiles('learning_memory.json') != '' }}
