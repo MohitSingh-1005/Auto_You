@@ -15,7 +15,7 @@ class QualityChecker:
 
     def __init__(self):
 
-        self.minimum_score = 8.0
+        self.minimum_score = 9.0
         self.memory_path = "learning_memory.json"
 
         self.model = (
@@ -59,7 +59,8 @@ class QualityChecker:
             "score": result["score"],
             "approved": result["approved"],
             "issues": result["issues"],
-            "improvements": result["improvements"]
+            "improvements": result["improvements"],
+            "bad_sources": result.get("bad_sources", [])
         })
 
         memory = memory[-50:]
@@ -105,6 +106,7 @@ class QualityChecker:
         technical_pass = True
         ai_verified = False
         score = 0.0
+        bad_scenes = []
 
         with VideoFileClip(video_path) as video:
 
@@ -219,6 +221,7 @@ class QualityChecker:
 
                 scene_data = [
                     {
+                        "scene_id": index + 1,
                         "narration": scene.get("narration"),
                         "start": scene.get("start"),
                         "end": scene.get("end"),
@@ -226,7 +229,7 @@ class QualityChecker:
                             "visual_keyword"
                         )
                     }
-                    for scene in scenes
+                    for index, scene in enumerate(scenes)
                 ]
 
                 prompt = f"""
@@ -253,12 +256,13 @@ Do not claim to have heard the audio.
 Only evaluate what the supplied frames
 and scene data support.
 
-Give a strict score from 0 to 10.
+Give a strict score from 0 to 10. Identify every scene with mismatched, cropped beyond recognition, or unusable visuals by its 1-based scene_id. Return bad_scenes even if score is high. Use an empty list only when no such defects exist.
 
 Return only JSON:
 
 {{
     "score": 0,
+    "bad_scenes": [],
     "issues": [],
     "improvements": []
 }}
@@ -320,6 +324,9 @@ Return only JSON:
                             str(value) for value in values
                         )
 
+                bad_scenes = review["bad_scenes"]
+                if not isinstance(bad_scenes, list) or any(type(i) is not int or not 1 <= i <= len(scenes) for i in bad_scenes):
+                    raise ValueError("Invalid bad_scenes")
                 ai_verified = True
 
             except Exception as error:
@@ -336,10 +343,13 @@ Return only JSON:
             technical_pass
             and ai_verified
             and score >= self.minimum_score
+            and not bad_scenes
         )
 
         result = {
             "score": score,
+            "bad_scenes": bad_scenes,
+            "bad_sources": [scenes[i-1].get("source") for i in bad_scenes if type(i) is int and 1 <= i <= len(scenes) and scenes[i-1].get("source")],
             "approved": approved,
             "technical_pass": technical_pass,
             "ai_verified": ai_verified,

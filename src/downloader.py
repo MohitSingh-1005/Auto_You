@@ -54,6 +54,7 @@ class VideoDownloader:
 
         self.disabled = set()
         self.seen = set()
+        self.blocked_sources = set()
 
     def words(self, text):
         return set(
@@ -416,7 +417,9 @@ class VideoDownloader:
 
             results = search(keyword)
 
-            for item in results[:4]:
+            for item in results[:6]:
+                if item.get("source") in self.blocked_sources or item["provider"] == "nasa":
+                    continue
 
                 path = self.download(
                     item,
@@ -427,6 +430,7 @@ class VideoDownloader:
 
                     return {
                         "media_path": path,
+                        "title": item["title"],
                         "media_type": item["media_type"],
                         "provider": item["provider"],
                         "source": item["source"],

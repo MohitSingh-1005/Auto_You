@@ -208,6 +208,7 @@ class VideoEditor:
 
                 background = fallback_background(keyword)
                 video = None
+                loaded = False
 
                 candidates = []
 
@@ -266,6 +267,7 @@ class VideoEditor:
                             if not is_black(frame):
                                 video = clip
                                 background = frame
+                                loaded = True
                                 break
 
                         else:
@@ -277,10 +279,15 @@ class VideoEditor:
 
                             if not is_black(frame):
                                 background = frame
+                                loaded = True
                                 break
 
                     except Exception as error:
                         print("Media skipped:", error)
+
+                if not loaded and scene.get("type") != "cta":
+                    scene["is_fallback"] = True
+                    raise RuntimeError("Unusable content visual: " + keyword)
 
                 words = scene["narration"].split()
 

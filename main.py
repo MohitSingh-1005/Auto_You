@@ -14,7 +14,7 @@ from src.quality_checker import QualityChecker
 
 
 MAX_ATTEMPTS = 3
-MINIMUM_SCORE = 8.0
+MINIMUM_SCORE = 9.0
 OUTPUT_DIR = "output"
 
 
@@ -37,6 +37,7 @@ def generate_video(workdir, checker, attempt):
 
     generator = ScriptGenerator()
     downloader = VideoDownloader()
+    downloader.blocked_sources = {source for entry in checker.load_memory() for source in entry.get("bad_sources", []) if source}
 
     lessons = checker.get_learning()
 
@@ -192,6 +193,28 @@ def generate_video(workdir, checker, attempt):
         video_path=output_path,
         scenes=final_scenes
     )
+
+    # Repair only flagged content visuals; keep the original narration and timing.
+    for repair in range(2):
+        if quality["approved"] or not quality.get("ai_verified"):
+            break
+        changed = False
+        downloader.blocked_sources.update(quality.get("bad_sources", []))
+        for index in quality.get("bad_scenes", []):
+            scene = final_scenes[index - 1]
+            if scene.get("type") == "cta":
+                continue
+            replacement = downloader.find_media(scene["visual_keyword"], workdir)
+            if replacement and not replacement.get("review_required") and not replacement.get("is_fallback"):
+                scene.update(replacement)
+                changed = True
+                print("Replaced visual in scene", index)
+        if not changed:
+            break
+        editor.compose_scenes(scenes=final_scenes, audio_path=audio_path,
+                              output_path=output_path, audio_duration=audio_duration,
+                              music_path=music_path)
+        quality = checker.check(output_path, final_scenes)
 
     metadata = {
         "title": title,
