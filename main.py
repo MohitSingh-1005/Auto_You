@@ -1,16 +1,14 @@
 import os
 import sys
-import re
+import json
 import shutil
 import tempfile
 import traceback
 
-from src.reader import ScriptReader
 from src.audio import AudioGenerator
 from src.downloader import VideoDownloader
 from src.editor import VideoEditor
 from src.sound_designer import SoundDesigner
-
 
 CTA = (
     "Like this video, subscribe to our channel, "
@@ -18,166 +16,106 @@ CTA = (
 )
 
 
-def cleanup(paths):
-    for p in paths:
-        try:
-            if os.path.isfile(p):
-                os.remove(p)
-            elif os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=True)
-        except Exception:
-            pass
-
-
 def main():
 
-    workdir = tempfile.mkdtemp(prefix="yt_shorts_")
-    temp_files = [workdir]
+    workdir = tempfile.mkdtemp(prefix="autoyou_")
 
     try:
 
         print("=" * 50)
-        print("AutoYou 2.0 - Professional Shorts Generator")
+        print("AutoYou 4.0 - Professional Shorts Automation")
         print("=" * 50)
 
-        print("\n[1/6] Generating AI video script...")
+        print("\n[1/6] Generating AI script...")
 
-        try:
-            from src.script_generator import ScriptGenerator
+        from src.script_generator import ScriptGenerator
 
-            generator = ScriptGenerator()
-            content = generator.generate()
+        generator = ScriptGenerator()
+        content = generator.generate()
 
-            if not content.get("voiceover_script", "").strip():
-                raise RuntimeError("AI generated an empty script")
+        title = content["title"]
+        scenes = content.get("scenes", [])
 
-            if not content.get("visual_keywords"):
-                raise RuntimeError("AI generated no visual keywords")
+        if not scenes:
+            raise RuntimeError("No scenes generated")
 
-        except Exception as e:
+        if scenes[-1].get("type") != "cta":
+            scenes.append({
+                "narration": CTA,
+                "visual_keyword": "",
+                "type": "cta"
+            })
 
-            print(f"AI script generation failed: {e}")
-            print("Using saved script as fallback...")
+        print("Title:", title)
+        print("Total scenes:", len(scenes))
 
-            reader = ScriptReader()
-            content = reader.get_next()
+        print("\n[2/6] Generating scene voiceovers...")
 
-        print(f"Title: {content['title']}")
-        print(f"Keywords: {', '.join(content['visual_keywords'])}")
+        audio_generator = AudioGenerator()
 
-        raw_script = content["voiceover_script"].strip()
-
-        if not raw_script:
-            raise RuntimeError("Voiceover script is empty")
-
-        if not raw_script.endswith(CTA):
-            raw_script += " " + CTA
-
-        clean_script = raw_script
-        sfx_cues = []
-
-        while True:
-
-            match = re.search(
-                r'\[sfx:\s*([^\]]+)\]',
-                clean_script
-            )
-
-            if not match:
-                break
-
-            query = match.group(1).strip()
-            start_idx = match.start()
-
-            clean_script = (
-                clean_script[:start_idx]
-                + clean_script[match.end():]
-            )
-
-            ratio = min(
-                1.0,
-                start_idx / max(1, len(clean_script))
-            )
-
-            sfx_cues.append((query, ratio))
-
-        clean_script = re.sub(
-            r'\s+', ' ', clean_script
-        ).strip()
-
-        print("\n[2/6] Generating AI voiceover...")
-
-        audio_path = os.path.join(
-            workdir, "voiceover.mp3"
+        audio_result = audio_generator.generate_scenes(
+            scenes=scenes,
+            output_dir=workdir
         )
 
-        audio_gen = AudioGenerator()
+        audio_path = audio_result["audio_path"]
+        audio_duration = audio_result["audio_duration"]
+        timed_scenes = audio_result["scenes"]
 
-        audio_duration = audio_gen.generate(
-            text=clean_script,
-            output_path=audio_path,
-            title=content.get("title", ""),
-            audio_profile=content.get(
-                "audio_profile",
-                "An energetic and engaging narrator"
-            ),
-            directors_note=content.get(
-                "directors_note",
-                "Speak naturally with excitement and clarity."
-            )
-        )
+        print(f"Audio duration: {audio_duration:.2f}s")
 
-        print(f"Audio duration: {audio_duration:.1f}s")
-
-        temp_files.append(audio_path)
-
-        print("\n[3/6] Downloading relevant visuals...")
+        print("\n[3/6] Downloading scene-specific visuals...")
 
         downloader = VideoDownloader()
 
-        video_paths, image_paths = downloader.download_all(
-            content["visual_keywords"],
-            workdir
+        manifest = downloader.download_scenes(
+            scenes=timed_scenes,
+            output_dir=workdir
         )
 
-        temp_files.extend(video_paths + image_paths)
+        if len(manifest) != len(timed_scenes):
+            raise RuntimeError("Scene count mismatch")
 
-        print(f"Downloaded {len(video_paths)} videos")
-        print(f"Downloaded {len(image_paths)} images")
+        final_scenes = []
 
-        if not video_paths and not image_paths:
-            raise RuntimeError("No usable visuals downloaded")
+        for index, scene in enumerate(timed_scenes):
+
+            merged = dict(scene)
+            merged.update(manifest[index])
+
+            final_scenes.append(merged)
+
+            print(
+                f"Scene {index + 1}: "
+                f"{merged['duration']:.2f}s | "
+                f"{merged.get('visual_keyword', '')}"
+            )
 
         print("\n[4/6] Preparing background music...")
 
-        sound_designer = SoundDesigner()
+        music_path = None
 
-        music_path = sound_designer.download_bgm(
-            content["visual_keywords"],
-            workdir
-        )
+        keywords = [
+            scene["visual_keyword"]
+            for scene in final_scenes
+            if scene.get("visual_keyword")
+        ]
 
-        if music_path:
-            temp_files.append(music_path)
+        try:
 
-        sfx_tracks = []
+            sound_designer = SoundDesigner()
 
-        for query, ratio in sfx_cues:
-
-            sfx_path = sound_designer.download_sfx(
-                query,
+            music_path = sound_designer.download_bgm(
+                keywords,
                 workdir
             )
 
-            if sfx_path:
+        except Exception as error:
 
-                temp_files.append(sfx_path)
+            print(f"Music unavailable: {error}")
+            print("Continuing without background music")
 
-                sfx_tracks.append(
-                    (sfx_path, ratio * audio_duration)
-                )
-
-        print("\n[5/6] Creating professional video...")
+        print("\n[5/6] Rendering synchronized video...")
 
         output_path = os.path.join(
             workdir,
@@ -186,18 +124,21 @@ def main():
 
         editor = VideoEditor(workdir)
 
-        editor.compose(
-            video_paths=video_paths,
+        editor.compose_scenes(
+            scenes=final_scenes,
             audio_path=audio_path,
-            script=clean_script,
             output_path=output_path,
             audio_duration=audio_duration,
-            image_paths=image_paths,
-            music_path=music_path,
-            sfx_tracks=sfx_tracks
+            music_path=music_path
         )
 
-        print("\n[6/6] Saving generated video...")
+        if not os.path.isfile(output_path):
+            raise RuntimeError("Video file missing")
+
+        if os.path.getsize(output_path) < 10240:
+            raise RuntimeError("Invalid video file")
+
+        print("\n[6/6] Saving final output...")
 
         os.makedirs("output", exist_ok=True)
 
@@ -206,21 +147,57 @@ def main():
             "output/final_short.mp4"
         )
 
+        metadata = {
+            "title": title,
+            "description": content.get("description", ""),
+            "tags": content.get("tags", []),
+            "duration": audio_duration,
+            "scenes": [
+                {
+                    "narration": scene["narration"],
+                    "visual_keyword": scene.get(
+                        "visual_keyword", ""
+                    ),
+                    "start": scene["start"],
+                    "end": scene["end"],
+                    "source": scene.get("source"),
+                    "license": scene.get("license")
+                }
+                for scene in final_scenes
+            ]
+        }
+
+        with open(
+            "output/metadata.json",
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            json.dump(
+                metadata,
+                file,
+                indent=2,
+                ensure_ascii=False
+            )
+
         print("=" * 50)
-        print("SUCCESS! Video generated successfully.")
-        print("YouTube upload skipped - Test mode")
+        print("VIDEO GENERATED SUCCESSFULLY!")
+        print("AutoYou 4.0")
+        print("YouTube upload disabled - Test mode")
         print("=" * 50)
 
-    except Exception as e:
+    except Exception as error:
 
-        print(f"\nError: {e}", file=sys.stderr)
+        print(f"Error: {error}", file=sys.stderr)
         traceback.print_exc()
         sys.exit(1)
 
     finally:
 
-        print("\nCleaning temporary files...")
-        cleanup(temp_files)
+        shutil.rmtree(
+            workdir,
+            ignore_errors=True
+        )
 
 
 if __name__ == "__main__":
