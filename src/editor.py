@@ -1,5 +1,5 @@
-import re
 import os
+import math
 import tempfile
 import numpy as np
 
@@ -18,84 +18,155 @@ from moviepy.editor import (
 if not hasattr(Image, "ANTIALIAS"):
     Image.ANTIALIAS = Image.LANCZOS
 
+
 TARGET_W = 1080
 TARGET_H = 1920
-IMAGE_DURATION = 3.0
-CAPTION_Y = TARGET_H - 600
+FPS = 30
+SCENE_DURATION = 3.0
 
-FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FONT_PATH = (
+    "/usr/share/fonts/truetype/dejavu/"
+    "DejaVuSans-Bold.ttf"
+)
+
+WHITE = (255, 255, 255, 255)
+YELLOW = (255, 220, 0, 255)
+RED = (235, 35, 45, 255)
 
 
-def _split_phrases(text):
+def get_font(size):
+
+    return ImageFont.truetype(
+        FONT_PATH,
+        size
+    )
+
+
+def split_phrases(text):
+
     words = text.strip().split()
 
     return [
-        " ".join(words[i:i + 6])
-        for i in range(0, len(words), 6)
+        " ".join(words[i:i + 4])
+        for i in range(0, len(words), 4)
     ]
 
 
-def _estimate_timings(phrases, total_duration):
+def estimate_timings(phrases, duration):
 
     if not phrases:
         return []
 
-    counts = [len(p.split()) for p in phrases]
-    total_words = sum(counts)
+    counts = [
+        len(p.split())
+        for p in phrases
+    ]
+
+    total = sum(counts)
 
     return [
-        (p, wc / total_words * total_duration)
-        for p, wc in zip(phrases, counts)
+        (phrase, count / total * duration)
+        for phrase, count in zip(
+            phrases, counts
+        )
     ]
 
 
-def _crop_to_portrait(clip):
+def crop_to_portrait(clip):
 
     w, h = clip.size
 
-    target_ratio = TARGET_W / TARGET_H
-    current_ratio = w / h
+    ratio = TARGET_W / TARGET_H
 
-    if current_ratio > target_ratio:
-
-        new_w = int(h * target_ratio)
+    if w / h > ratio:
 
         clip = clip.crop(
             x_center=w / 2,
-            width=new_w
+            width=int(h * ratio)
         )
 
-    elif current_ratio < target_ratio:
-
-        new_h = int(w / target_ratio)
+    else:
 
         clip = clip.crop(
             y_center=h / 2,
-            height=new_h
+            height=int(w / ratio)
         )
 
-    return clip.resize((TARGET_W, TARGET_H))
+    return clip.resize(
+        (TARGET_W, TARGET_H)
+    )
 
 
-def _interleave(video_clips, image_clips):
+def is_usable_video(clip):
 
-    result = []
+    try:
 
-    for i in range(max(len(video_clips), len(image_clips))):
+        times = [
+            clip.duration * 0.15,
+            clip.duration * 0.45,
+            clip.duration * 0.75
+        ]
 
-        if i < len(video_clips):
-            result.append(video_clips[i])
+        brightness = []
 
-        if i < len(image_clips):
-            result.append(image_clips[i])
+        for t in times:
 
-    return result
+            frame = clip.get_frame(t)
+
+            brightness.append(
+                float(np.mean(frame))
+            )
+
+        return max(brightness) > 18
+
+    except Exception:
+
+        return False
 
 
-def _make_caption(text, start, dur):
+def zoom_image(clip, duration):
 
-    width = TARGET_W - 120
-    height = 350
+    clip = clip.set_duration(duration)
+
+    def transform(get_frame, t):
+
+        frame = get_frame(t)
+
+        image = Image.fromarray(frame)
+
+        scale = 1 + 0.10 * (
+            t / max(duration, 0.1)
+        )
+
+        new_w = int(TARGET_W * scale)
+        new_h = int(TARGET_H * scale)
+
+        image = image.resize(
+            (new_w, new_h),
+            Image.LANCZOS
+        )
+
+        left = (new_w - TARGET_W) // 2
+        top = (new_h - TARGET_H) // 2
+
+        image = image.crop(
+            (
+                left,
+                top,
+                left + TARGET_W,
+                top + TARGET_H
+            )
+        )
+
+        return np.array(image)
+
+    return clip.fl(transform)
+
+
+def make_caption(text, start, duration):
+
+    width = 940
+    height = 300
 
     image = Image.new(
         "RGBA",
@@ -105,83 +176,172 @@ def _make_caption(text, start, dur):
 
     draw = ImageDraw.Draw(image)
 
-    font = ImageFont.truetype(
-        FONT_PATH,
-        65
-    )
+    words = text.upper().split()
 
-    words = text.split()
-    lines = []
-    current_line = ""
+    font_size = 76
 
-    for word in words:
+    while font_size >= 24:
 
-        test_line = (
-            current_line + " " + word
-        ).strip()
+        font = get_font(font_size)
 
-        box = draw.textbbox(
-            (0, 0),
-            test_line,
-            font=font
+        total_width = sum(
+            draw.textlength(w, font=font)
+            for w in words
         )
 
-        if box[2] - box[0] > width - 80:
+        total_width += max(
+            0, len(words) - 1
+        ) * 20
 
-            if current_line:
-                lines.append(current_line)
+        if total_width <= width - 80:
+            break
 
-            current_line = word
+        font_size -= 4
 
-        else:
-            current_line = test_line
-
-    if current_line:
-        lines.append(current_line)
-
-    caption_text = "\n".join(lines)
-
-    box = draw.multiline_textbbox(
-        (0, 0),
-        caption_text,
-        font=font,
-        spacing=12,
-        align="center"
-    )
-
-    text_width = box[2] - box[0]
-    text_height = box[3] - box[1]
-
-    x = (width - text_width) / 2
-    y = (height - text_height) / 2
+    x = (width - total_width) / 2
+    y = 105
 
     draw.rounded_rectangle(
         (
             max(0, x - 25),
-            max(0, y - 20),
-            min(width - 1, x + text_width + 25),
-            min(height - 1, y + text_height + 30)
+            y - 25,
+            min(width - 1, x + total_width + 25),
+            y + font_size + 35
         ),
-        radius=25,
-        fill=(0, 0, 0, 190)
+        radius=28,
+        fill=(0, 0, 0, 180)
     )
 
-    draw.multiline_text(
-        (x - box[0], y - box[1]),
-        caption_text,
-        font=font,
-        fill="white",
-        stroke_width=2,
-        stroke_fill="black",
-        spacing=12,
-        align="center"
+    for index, word in enumerate(words):
+
+        color = (
+            YELLOW
+            if index == len(words) - 1
+            else WHITE
+        )
+
+        draw.text(
+            (x, y),
+            word,
+            font=font,
+            fill=color,
+            stroke_width=3,
+            stroke_fill="black"
+        )
+
+        x += (
+            draw.textlength(word, font=font)
+            + 20
+        )
+
+    caption = ImageClip(
+        np.array(image),
+        transparent=True
+    ).set_duration(duration)
+
+    def pop_scale(t):
+
+        if t < 0.15:
+
+            return (
+                0.85 + 0.15 * (t / 0.15)
+            )
+
+        return 1.0
+
+    caption = caption.resize(pop_scale)
+
+    caption = caption.set_position(
+        ("center", 1180)
+    )
+
+    return caption.set_start(start)
+
+
+def make_ending_screen(start, duration):
+
+    image = Image.new(
+        "RGBA",
+        (TARGET_W, TARGET_H),
+        (0, 0, 0, 0)
+    )
+
+    draw = ImageDraw.Draw(image)
+
+    draw.rounded_rectangle(
+        (80, 320, 1000, 1120),
+        radius=65,
+        fill=(12, 16, 28, 225),
+        outline=YELLOW,
+        width=5
+    )
+
+    def center_text(text, y, size, color):
+
+        font = get_font(size)
+
+        box = draw.textbbox(
+            (0, 0),
+            text,
+            font=font
+        )
+
+        text_width = box[2] - box[0]
+
+        x = (
+            TARGET_W - text_width
+        ) / 2
+
+        draw.text(
+            (x, y),
+            text,
+            font=font,
+            fill=color,
+            stroke_width=2,
+            stroke_fill="black"
+        )
+
+    center_text(
+        "ENJOYED THE VIDEO?",
+        390,
+        58,
+        WHITE
+    )
+
+    center_text(
+        "LIKE",
+        520,
+        100,
+        YELLOW
+    )
+
+    draw.rounded_rectangle(
+        (180, 680, 900, 840),
+        radius=45,
+        fill=RED
+    )
+
+    center_text(
+        "SUBSCRIBE",
+        715,
+        76,
+        WHITE
+    )
+
+    center_text(
+        "FOLLOW FOR MORE",
+        930,
+        55,
+        YELLOW
     )
 
     return (
-        ImageClip(np.array(image), transparent=True)
-        .set_position(("center", CAPTION_Y))
+        ImageClip(
+            np.array(image),
+            transparent=True
+        )
+        .set_duration(duration)
         .set_start(start)
-        .set_duration(dur)
     )
 
 
@@ -189,8 +349,11 @@ class VideoEditor:
 
     def __init__(self, workdir=None):
 
-        self.workdir = workdir or tempfile.mkdtemp(
-            prefix="shorts_edit_"
+        self.workdir = (
+            workdir
+            or tempfile.mkdtemp(
+                prefix="shorts_edit_"
+            )
         )
 
     def compose(
@@ -206,233 +369,335 @@ class VideoEditor:
     ):
 
         image_paths = image_paths or []
+        resources = []
         video_clips = []
         image_clips = []
 
-        print("Loading video clips...")
+        try:
 
-        for path in video_paths:
+            print("Loading video clips...")
 
-            try:
+            for path in video_paths:
 
-                clip = VideoFileClip(
-                    path,
-                    audio=False
-                )
+                try:
 
-                clip = _crop_to_portrait(clip)
-
-                clip = clip.subclip(
-                    0,
-                    min(clip.duration, 10)
-                )
-
-                video_clips.append(clip)
-
-            except Exception as e:
-
-                print(f"Video load failed: {e}")
-
-        print("Loading images...")
-
-        for path in image_paths:
-
-            try:
-
-                clip = ImageClip(path)
-                clip = _crop_to_portrait(clip)
-                clip = clip.set_duration(IMAGE_DURATION)
-
-                image_clips.append(clip)
-
-            except Exception as e:
-
-                print(f"Image load failed: {e}")
-
-        segments = _interleave(
-            video_clips,
-            image_clips
-        )
-
-        if not segments:
-
-            raise RuntimeError(
-                "No usable visual clips found"
-            )
-
-        total_raw = sum(
-            c.duration for c in segments
-        )
-
-        if total_raw < audio_duration:
-
-            factor = int(
-                audio_duration / total_raw
-            ) + 1
-
-            segments = segments * factor
-
-        trimmed = []
-        accumulated = 0.0
-
-        for clip in segments:
-
-            needed = audio_duration - accumulated
-
-            if needed <= 0:
-                break
-
-            if clip.duration > needed:
-
-                trimmed.append(
-                    clip.subclip(0, needed)
-                )
-
-                accumulated += needed
-
-            else:
-
-                trimmed.append(clip)
-                accumulated += clip.duration
-
-        print("Concatenating video...")
-
-        final_video = concatenate_videoclips(
-            trimmed,
-            method="chain"
-        )
-
-        print("Mixing audio...")
-
-        voiceover = AudioFileClip(audio_path)
-
-        audio_tracks = [voiceover]
-
-        if music_path and os.path.isfile(music_path):
-
-            try:
-
-                music = AudioFileClip(music_path)
-
-                if music.duration < audio_duration:
-
-                    count = int(
-                        audio_duration / music.duration
-                    ) + 1
-
-                    music = concatenate_audioclips(
-                        [music] * count
+                    source = VideoFileClip(
+                        path,
+                        audio=False
                     )
 
-                music = music.subclip(
-                    0,
-                    audio_duration
-                ).volumex(0.08)
+                    resources.append(source)
 
-                audio_tracks.append(music)
+                    if not is_usable_video(source):
 
-            except Exception as e:
+                        print(
+                            "Skipping dark or invalid clip:",
+                            path
+                        )
 
-                print(f"Music error: {e}")
+                        continue
 
-        for path, timestamp in sfx_tracks or []:
+                    duration = min(
+                        source.duration,
+                        SCENE_DURATION
+                    )
 
-            try:
+                    clip = source.subclip(
+                        0, duration
+                    )
 
-                if os.path.isfile(path):
+                    clip = crop_to_portrait(
+                        clip
+                    )
+
+                    video_clips.append(clip)
+
+                except Exception as e:
+
+                    print(
+                        f"Video loading error: {e}"
+                    )
+
+            print("Loading images...")
+
+            for path in image_paths:
+
+                try:
+
+                    source = ImageClip(path)
+
+                    resources.append(source)
+
+                    if np.mean(
+                        source.get_frame(0)
+                    ) < 12:
+
+                        continue
+
+                    clip = crop_to_portrait(
+                        source
+                    )
+
+                    clip = zoom_image(
+                        clip,
+                        SCENE_DURATION
+                    )
+
+                    image_clips.append(clip)
+
+                except Exception as e:
+
+                    print(
+                        f"Image loading error: {e}"
+                    )
+
+            segments = []
+
+            for i in range(
+                max(
+                    len(video_clips),
+                    len(image_clips)
+                )
+            ):
+
+                if i < len(image_clips):
+
+                    segments.append(
+                        image_clips[i]
+                    )
+
+                if i < len(video_clips):
+
+                    segments.append(
+                        video_clips[i]
+                    )
+
+            if not segments:
+
+                raise RuntimeError(
+                    "No usable visual media found"
+                )
+
+            total = sum(
+                clip.duration
+                for clip in segments
+            )
+
+            if total <= 0:
+
+                raise RuntimeError(
+                    "Invalid visual duration"
+                )
+
+            repeat = math.ceil(
+                audio_duration / total
+            )
+
+            segments = segments * repeat
+
+            selected = []
+            remaining = audio_duration
+
+            for clip in segments:
+
+                if remaining <= 0:
+                    break
+
+                duration = min(
+                    clip.duration,
+                    remaining
+                )
+
+                selected.append(
+                    clip.subclip(0, duration)
+                )
+
+                remaining -= duration
+
+            print("Combining visual scenes...")
+
+            final_video = concatenate_videoclips(
+                selected,
+                method="chain"
+            )
+
+            resources.append(final_video)
+
+            print("Preparing voiceover...")
+
+            voiceover = AudioFileClip(
+                audio_path
+            )
+
+            resources.append(voiceover)
+
+            audio_tracks = [voiceover]
+
+            if music_path and os.path.isfile(
+                music_path
+            ):
+
+                try:
+
+                    music = AudioFileClip(
+                        music_path
+                    )
+
+                    resources.append(music)
+
+                    if music.duration < audio_duration:
+
+                        repeat = math.ceil(
+                            audio_duration
+                            / music.duration
+                        )
+
+                        music = concatenate_audioclips(
+                            [music] * repeat
+                        )
+
+                    music = music.subclip(
+                        0, audio_duration
+                    ).volumex(0.06)
+
+                    audio_tracks.append(music)
+
+                except Exception as e:
+
+                    print(
+                        f"Music error: {e}"
+                    )
+
+            for path, timestamp in sfx_tracks or []:
+
+                try:
+
+                    if not os.path.isfile(path):
+                        continue
+
+                    if timestamp >= audio_duration:
+                        continue
 
                     effect = AudioFileClip(path)
 
+                    resources.append(effect)
+
                     duration = min(
                         effect.duration,
-                        5,
+                        3,
                         audio_duration - timestamp
                     )
 
-                    if duration > 0:
+                    if duration <= 0:
+                        continue
 
-                        effect = (
-                            effect.subclip(0, duration)
-                            .volumex(0.8)
-                            .set_start(timestamp)
-                        )
+                    effect = (
+                        effect.subclip(0, duration)
+                        .volumex(0.35)
+                        .set_start(timestamp)
+                    )
 
-                        audio_tracks.append(effect)
+                    audio_tracks.append(effect)
 
-            except Exception as e:
+                except Exception as e:
 
-                print(f"SFX error: {e}")
+                    print(
+                        f"Sound effect error: {e}"
+                    )
 
-        final_audio = CompositeAudioClip(
-            audio_tracks
-        ).set_duration(audio_duration)
+            final_audio = CompositeAudioClip(
+                audio_tracks
+            ).set_duration(audio_duration)
 
-        final_video = final_video.set_audio(
-            final_audio
-        )
+            resources.append(final_audio)
 
-        print("Generating Pillow captions...")
-
-        phrases = _split_phrases(script)
-
-        timings = _estimate_timings(
-            phrases,
-            audio_duration
-        )
-
-        captions = []
-        current_time = 0.0
-
-        for text, duration in timings:
-
-            caption = _make_caption(
-                text,
-                current_time,
-                duration
+            final_video = final_video.set_audio(
+                final_audio
             )
 
-            captions.append(caption)
-            current_time += duration
+            print("Creating animated captions...")
 
-        print("Compositing final video...")
+            phrases = split_phrases(script)
 
-        final = CompositeVideoClip(
-            [final_video, *captions],
-            size=(TARGET_W, TARGET_H)
-        ).set_duration(audio_duration)
+            timings = estimate_timings(
+                phrases,
+                audio_duration
+            )
 
-        print("Rendering final video...")
+            captions = []
+            current_time = 0
 
-        final.write_videofile(
-            output_path,
-            codec="libx264",
-            audio_codec="aac",
-            fps=30,
-            preset="ultrafast",
-            threads=2,
-            bitrate="3000k",
-            logger="bar"
-        )
+            for text, duration in timings:
 
-        final.close()
-        final_video.close()
+                caption = make_caption(
+                    text,
+                    current_time,
+                    duration
+                )
 
-        for clip in video_clips + image_clips + captions:
+                captions.append(caption)
 
-            try:
-                clip.close()
-            except Exception:
-                pass
+                current_time += duration
 
-        for track in audio_tracks:
+            resources.extend(captions)
 
-            try:
-                track.close()
-            except Exception:
-                pass
+            print("Adding ending screen...")
 
-        final_audio.close()
+            ending_duration = min(
+                5.0,
+                audio_duration
+            )
 
-        print("Video generated successfully!")
+            ending = make_ending_screen(
+                audio_duration - ending_duration,
+                ending_duration
+            )
 
-        return output_path
+            resources.append(ending)
+
+            print("Compositing final video...")
+
+            final = CompositeVideoClip(
+                [
+                    final_video,
+                    *captions,
+                    ending
+                ],
+                size=(
+                    TARGET_W,
+                    TARGET_H
+                )
+            ).set_duration(audio_duration)
+
+            resources.append(final)
+
+            print("Rendering professional Short...")
+
+            final.write_videofile(
+                output_path,
+                codec="libx264",
+                audio_codec="aac",
+                fps=FPS,
+                preset="ultrafast",
+                threads=2,
+                bitrate="4000k",
+                logger="bar"
+            )
+
+            print(
+                "Professional video generated successfully!"
+            )
+
+            return output_path
+
+        finally:
+
+            for resource in reversed(resources):
+
+                try:
+
+                    resource.close()
+
+                except Exception:
+
+                    pass
