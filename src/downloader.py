@@ -1,24 +1,24 @@
 import os
-import time
-import requests
-import tempfile
-import hashlib
 import re
-from pathlib import Path
+import time
+import hashlib
+import tempfile
+import requests
+
 from PIL import Image
 
 API_URL = "https://commons.wikimedia.org/w/api.php"
 
+MAX_IMAGES = 8
+MAX_CLIPS = 4
+MAX_SIZE = 60 * 1024 * 1024
+
 HEADERS = {
     "User-Agent": (
-        "AutoYou-MohitSingh/2.0 "
+        "AutoYou-MohitSingh/3.0 "
         "(https://github.com/MohitSingh-1005/Auto_You)"
     )
 }
-
-MAX_CLIPS = 5
-MAX_IMAGES = 8
-MAX_FILE_SIZE = 60 * 1024 * 1024
 
 ALLOWED_LICENSES = {
     "cc0",
@@ -27,34 +27,53 @@ ALLOWED_LICENSES = {
 }
 
 BLOCKED_WORDS = {
-    "logo",
-    "flag",
-    "banner",
-    "watermark",
-    "interview",
-    "conference",
-    "meeting",
-    "ceremony",
-    "airplane",
-    "aircraft",
-    "headquarters",
-    "portrait",
-    "document",
-    "speech",
-    "naca"
+    "logo", "flag", "banner", "interview",
+    "conference", "ceremony", "aircraft",
+    "airplane", "watermark", "naca"
 }
 
 KEYWORD_MAP = {
-    "nasa": "planet earth from space",
-    "earth": "planet earth from space",
-    "sun": "sun solar surface",
-    "venus": "planet venus",
-    "mars": "planet mars surface",
-    "space": "galaxy nebula stars",
-    "moon": "moon lunar surface",
-    "jupiter": "planet jupiter",
-    "saturn": "planet saturn rings",
-    "ocean": "underwater ocean wildlife"
+    "human heart": [
+        "human heart",
+        "heart anatomy",
+        "cardiac anatomy"
+    ],
+    "blood cells": [
+        "red blood cells",
+        "erythrocytes",
+        "blood microscopy"
+    ],
+    "stomach": [
+        "human stomach",
+        "digestive system",
+        "stomach anatomy"
+    ],
+    "earth": [
+        "planet Earth",
+        "Earth from space"
+    ],
+    "venus": [
+        "planet Venus",
+        "Venus surface"
+    ],
+    "sun": [
+        "solar surface",
+        "Sun photosphere"
+    ],
+    "space": [
+        "galaxy",
+        "nebula",
+        "stars"
+    ]
+}
+
+STOP_WORDS = {
+    "animation", "animated", "flowing",
+    "beating", "background", "loop",
+    "cinematic", "realistic", "footage",
+    "video", "3d", "4k", "hd",
+    "high", "quality", "in", "the",
+    "with", "and", "of"
 }
 
 
@@ -64,266 +83,224 @@ class VideoDownloader:
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
         self.rate_limited = False
+        self.seen = set()
 
-    def normalize_keywords(self, keywords):
+    def build_queries(self, keyword):
 
-        result = []
+        keyword = str(keyword).lower().strip()
 
-        for keyword in keywords:
-
-            keyword = str(keyword).strip()
-
-            if not keyword:
-                continue
-
-            keyword = KEYWORD_MAP.get(
-                keyword.lower(),
-                keyword
-            )
-
-            if keyword not in result:
-                result.append(keyword)
-
-        return result[:8]
-
-    def is_relevant(self, title, keyword):
-
-        title = title.lower()
-
-        title_words = set(
-            re.findall(r"[a-z0-9]+", title)
+        words = re.findall(
+            r"[a-z0-9]+", keyword
         )
 
-        if title_words.intersection(BLOCKED_WORDS):
-            return False
+        clean = [
+            word for word in words
+            if word not in STOP_WORDS
+        ]
 
-        query_words = {
-            word.lower()
-            for word in re.findall(
-                r"[a-z0-9]+", keyword.lower()
-            )
-            if len(word) > 2
-            and word not in {
-                "the", "from", "with", "and"
-            }
+        queries = []
+
+        for key, alternatives in KEYWORD_MAP.items():
+            if key in keyword:
+                queries.extend(alternatives)
+
+        if clean:
+            queries.append(" ".join(clean))
+            queries.append(" ".join(clean[:2]))
+
+        queries.append(keyword)
+
+        return list(dict.fromkeys(
+            q for q in queries if q
+        ))[:4]
+
+    def search(self, query, media_type):
+
+        if self.rate_limited:
+            return []
+
+        print(f"Searching {media_type}: {query}")
+
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": (
+                f"{query} filetype:{media_type}"
+            ),
+            "gsrnamespace": 6,
+            "gsrlimit": 20,
+            "prop": "imageinfo",
+            "iiprop": "url|mime|size|extmetadata",
+            "format": "json"
         }
 
-        return bool(
-            title_words.intersection(query_words)
-        )
+        if media_type == "bitmap":
+            params["iiurlwidth"] = 960
 
-    def search_media(self, keywords, media_type, limit):
+        try:
+            response = self.session.get(
+                API_URL,
+                params=params,
+                timeout=25
+            )
 
-        results = []
-        seen = set()
+            if response.status_code == 429:
+                self.rate_limited = True
+                print("Wikimedia rate limit reached")
+                return []
 
-        for keyword in self.normalize_keywords(keywords):
+            response.raise_for_status()
 
-            if self.rate_limited:
-                break
+            data = response.json()
 
-            print(f"Searching {media_type}: {keyword}")
+            if "error" in data:
+                print("Search API error:", data["error"])
+                return []
 
-            params = {
-                "action": "query",
-                "generator": "search",
-                "gsrsearch": (
-                    f"{keyword} filetype:{media_type}"
-                ),
-                "gsrnamespace": 6,
-                "gsrlimit": 12,
-                "prop": "imageinfo",
-                "iiprop": "url|mime|size|extmetadata",
-                "format": "json"
-            }
+            pages = data.get(
+                "query", {}
+            ).get("pages", {})
 
-            if media_type == "bitmap":
-                params["iiurlwidth"] = 960
+            results = []
 
-            try:
+            for page in pages.values():
 
-                response = self.session.get(
-                    API_URL,
-                    params=params,
-                    timeout=30
+                title = page.get("title", "")
+                title_words = set(
+                    re.findall(
+                        r"[a-z0-9]+",
+                        title.lower()
+                    )
                 )
 
-                if response.status_code == 429:
-                    self.rate_limited = True
-                    print("Wikimedia rate limit reached.")
-                    break
+                if title_words & BLOCKED_WORDS:
+                    continue
 
-                response.raise_for_status()
+                info = page.get("imageinfo", [])
 
-                pages = response.json().get(
-                    "query", {}
-                ).get("pages", {})
+                if not info:
+                    continue
 
-                candidates = []
+                item = info[0]
 
-                for page in pages.values():
+                metadata = item.get(
+                    "extmetadata", {}
+                )
 
-                    title = page.get("title", "")
+                license_name = metadata.get(
+                    "LicenseShortName", {}
+                ).get("value", "").lower().strip()
 
-                    if not self.is_relevant(
-                        title, keyword
+                if license_name not in ALLOWED_LICENSES:
+                    continue
+
+                width = item.get("width", 0)
+                height = item.get("height", 0)
+
+                if min(width, height) < 250:
+                    continue
+
+                mime = item.get("mime", "")
+
+                if media_type == "video":
+
+                    if mime not in (
+                        "video/mp4",
+                        "video/webm"
                     ):
                         continue
 
-                    info = page.get("imageinfo", [])
-
-                    if not info:
+                    if item.get("size", 0) > MAX_SIZE:
                         continue
 
-                    item = info[0]
+                    url = item.get("url", "")
 
-                    mime = item.get("mime", "")
-                    width = item.get("width", 0)
-                    height = item.get("height", 0)
-                    size = item.get("size", 0)
-
-                    metadata = item.get(
-                        "extmetadata", {}
+                    ext = (
+                        ".webm"
+                        if mime == "video/webm"
+                        else ".mp4"
                     )
 
-                    license_name = metadata.get(
-                        "LicenseShortName", {}
-                    ).get("value", "").strip().lower()
+                else:
 
-                    if license_name not in ALLOWED_LICENSES:
+                    if mime not in (
+                        "image/jpeg",
+                        "image/png",
+                        "image/svg+xml"
+                    ):
                         continue
 
-                    if min(width, height) < 360:
-                        continue
-
-                    if media_type == "video":
-
-                        if mime not in (
-                            "video/webm",
-                            "video/mp4"
-                        ):
-                            continue
-
-                        if size > MAX_FILE_SIZE:
-                            continue
-
-                        url = item.get("url", "")
-
+                    if mime == "image/svg+xml":
+                        url = item.get("thumburl", "")
+                        ext = ".png"
                     else:
-
-                        if mime not in (
-                            "image/jpeg",
-                            "image/png"
-                        ):
-                            continue
-
                         url = (
                             item.get("thumburl")
                             or item.get("url", "")
                         )
 
-                    media_id = page.get("pageid")
-
-                    if not url or media_id in seen:
-                        continue
-
-                    candidates.append({
-                        "id": media_id,
-                        "url": url,
-                        "title": title,
-                        "width": width,
-                        "height": height,
-                        "license": license_name,
-                        "source": item.get(
-                            "descriptionurl", ""
+                        ext = (
+                            ".png"
+                            if mime == "image/png"
+                            else ".jpg"
                         )
-                    })
 
-                candidates.sort(
-                    key=lambda x: (
-                        x["width"] * x["height"]
-                    ),
-                    reverse=True
-                )
+                if not url:
+                    continue
 
-                for item in candidates[:2]:
+                media_id = page.get("pageid")
 
-                    seen.add(item["id"])
-                    results.append(item)
+                if media_id in self.seen:
+                    continue
 
-                    if len(results) >= limit:
-                        return results
+                results.append({
+                    "id": media_id,
+                    "url": url,
+                    "ext": ext,
+                    "title": title,
+                    "license": license_name,
+                    "source": item.get(
+                        "descriptionurl", ""
+                    )
+                })
 
-                time.sleep(1)
+            print(
+                f"Found {len(results)} eligible results"
+            )
 
-            except Exception as e:
+            time.sleep(1)
 
-                print(f"Search error: {e}")
+            return results
 
-        return results
+        except Exception as error:
+            print(f"Search error: {error}")
+            return []
 
-    def search_clips(self, keywords):
-
-        return self.search_media(
-            keywords,
-            "video",
-            MAX_CLIPS
-        )
-
-    def search_images(self, keywords):
-
-        return self.search_media(
-            keywords,
-            "bitmap",
-            MAX_IMAGES
-        )
-
-    def download_file(
-        self,
-        url,
-        output_dir,
-        prefix
-    ):
+    def download(self, item, output_dir):
 
         if self.rate_limited:
             return None
 
-        ext = Path(
-            url.split("?")[0]
-        ).suffix.lower()
-
-        if ext not in (
-            ".mp4", ".webm",
-            ".jpg", ".jpeg", ".png"
-        ):
-            return None
-
-        file_hash = hashlib.sha256(
-            url.encode()
+        digest = hashlib.sha256(
+            item["url"].encode()
         ).hexdigest()[:12]
 
         output = os.path.join(
             output_dir,
-            f"{prefix}_{file_hash}{ext}"
+            digest + item["ext"]
         )
 
         try:
 
             with self.session.get(
-                url,
+                item["url"],
                 stream=True,
                 timeout=(15, 90)
             ) as response:
 
                 if response.status_code == 429:
-
                     self.rate_limited = True
-
-                    print(
-                        "Rate limit reached. "
-                        "Stopping further downloads."
-                    )
-
+                    print("Download rate limit reached")
                     return None
 
                 response.raise_for_status()
@@ -335,66 +312,105 @@ class VideoDownloader:
                 if "text/html" in content_type:
                     return None
 
-                downloaded = 0
+                size = 0
 
                 with open(output, "wb") as file:
 
                     for chunk in response.iter_content(
-                        chunk_size=65536
+                        65536
                     ):
 
                         if not chunk:
                             continue
 
-                        downloaded += len(chunk)
+                        size += len(chunk)
 
-                        if downloaded > MAX_FILE_SIZE:
+                        if size > MAX_SIZE:
                             raise RuntimeError(
-                                "Media file too large"
+                                "File too large"
                             )
 
                         file.write(chunk)
 
             if os.path.getsize(output) < 1024:
-                raise RuntimeError(
-                    "Downloaded file is too small"
-                )
+                raise RuntimeError("Empty media file")
 
-            if ext in (".jpg", ".jpeg", ".png"):
+            if item["ext"] in (".jpg", ".png"):
 
                 with Image.open(output) as image:
                     image.verify()
 
-            print(f"Downloaded: {output}")
+            self.seen.add(item["id"])
+
+            print("Downloaded:", item["title"])
+            print("License:", item["license"])
+            print("Source:", item["source"])
 
             time.sleep(2)
 
             return output
 
-        except Exception as e:
+        except Exception as error:
 
-            print(f"Download error: {e}")
+            print(f"Download error: {error}")
 
             if os.path.exists(output):
                 os.remove(output)
 
             return None
 
-    def download_clip(self, clip, output_dir):
+    def collect(
+        self,
+        keywords,
+        media_type,
+        limit,
+        output_dir
+    ):
 
-        return self.download_file(
-            clip["url"],
-            output_dir,
-            f"clip_{clip['id']}"
-        )
+        paths = []
 
-    def download_image(self, image, output_dir):
+        for keyword in keywords:
 
-        return self.download_file(
-            image["url"],
-            output_dir,
-            f"img_{image['id']}"
-        )
+            if self.rate_limited:
+                break
+
+            found = False
+
+            for query in self.build_queries(keyword):
+
+                if self.rate_limited:
+                    break
+
+                results = self.search(
+                    query,
+                    media_type
+                )
+
+                for item in results:
+
+                    if self.rate_limited:
+                        break
+
+                    if item["id"] in self.seen:
+                        continue
+
+                    path = self.download(
+                        item,
+                        output_dir
+                    )
+
+                    if path:
+                        paths.append(path)
+                        found = True
+                        break
+
+                if found:
+                    break
+
+            if len(paths) >= limit:
+                break
+
+        return paths
 
     def download_all(
         self,
@@ -402,62 +418,53 @@ class VideoDownloader:
         output_dir=None
     ):
 
-        if output_dir is None:
-
-            output_dir = tempfile.mkdtemp(
-                prefix="shorts_"
-            )
+        output_dir = (
+            output_dir
+            or tempfile.mkdtemp(prefix="shorts_")
+        )
 
         os.makedirs(
             output_dir,
             exist_ok=True
         )
 
+        self.seen.clear()
+
+        keywords = [
+            str(k).strip()
+            for k in keywords
+            if str(k).strip()
+        ][:8]
+
         print("=" * 50)
-        print("AutoYou 2.0 Visual Downloader")
+        print("AutoYou 3.0 Visual Downloader")
         print("=" * 50)
+
+        image_paths = self.collect(
+            keywords,
+            "bitmap",
+            MAX_IMAGES,
+            output_dir
+        )
 
         video_paths = []
-        image_paths = []
-
-        images = self.search_images(keywords)
-
-        for image in images:
-
-            if self.rate_limited:
-                break
-
-            path = self.download_image(
-                image,
-                output_dir
-            )
-
-            if path:
-                image_paths.append(path)
 
         if not self.rate_limited:
 
-            clips = self.search_clips(keywords)
+            video_paths = self.collect(
+                keywords,
+                "video",
+                MAX_CLIPS,
+                output_dir
+            )
 
-            for clip in clips:
+        print(f"Downloaded {len(video_paths)} videos")
+        print(f"Downloaded {len(image_paths)} images")
 
-                if self.rate_limited:
-                    break
-
-                path = self.download_clip(
-                    clip,
-                    output_dir
-                )
-
-                if path:
-                    video_paths.append(path)
-
-        print(
-            f"Downloaded {len(video_paths)} videos"
-        )
-
-        print(
-            f"Downloaded {len(image_paths)} images"
-        )
+        if not video_paths and not image_paths:
+            print(
+                "No eligible media found. "
+                "Local media fallback is needed."
+            )
 
         return video_paths, image_paths
