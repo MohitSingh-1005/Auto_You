@@ -1,12 +1,20 @@
 import os
 import json
 import random
+
 from google import genai
+
+
+CTA = (
+    "Like this video, subscribe to our channel, "
+    "and follow for more amazing facts!"
+)
 
 
 class ScriptGenerator:
 
     def __init__(self):
+
         api_key = os.environ.get("GEMINI_API_KEY")
 
         if not api_key:
@@ -16,48 +24,40 @@ class ScriptGenerator:
 
         self.model = (
             os.environ.get("SCRIPT_MODEL")
-            or "gemini-2.5-flash"
+            or "gemini-3.5-flash-lite"
         )
 
     def generate(self):
 
         topics = [
             "Amazing Space Facts",
-            "Interesting Science Facts",
-            "Human Body Facts",
-            "Amazing Animal Facts",
             "Ocean Mysteries",
+            "Amazing Animal Facts",
+            "Human Body Facts",
+            "Interesting Science Facts",
             "Technology Facts",
-            "Psychology Facts",
-            "Interesting History Facts",
             "Earth Mysteries",
-            "Artificial Intelligence Facts"
+            "Interesting History Facts"
         ]
 
         topic = random.choice(topics)
 
         prompt = f"""
-You are a professional YouTube Shorts script writer.
-
 Create an engaging YouTube Short about {topic}.
 
 Requirements:
+- Start with a powerful hook.
+- Use simple English.
+- Include accurate and interesting facts.
+- Write 65 to 85 words.
+- Avoid misleading claims.
+- Generate specific visual search keywords.
+- Avoid generic keywords such as NASA.
+- End with this exact sentence:
 
-1. Start with a powerful attention-grabbing hook.
-2. Keep the script between 65 and 85 words.
-3. Use simple and engaging English.
-4. Include accurate and interesting facts.
-5. Avoid fake or misleading information.
-6. Target a video duration of 30 to 45 seconds.
-7. Generate a catchy YouTube title.
-8. Generate a description with relevant hashtags.
-9. Generate 5 to 8 relevant search keywords.
-10. End the voiceover with this exact sentence:
+{CTA}
 
-Like this video, subscribe to our channel,
-and follow for more amazing facts!
-
-Return only valid JSON using this structure:
+Return only valid JSON:
 
 {{
     "id": 1,
@@ -70,30 +70,44 @@ Return only valid JSON using this structure:
 }}
 """
 
+        print(f"Using AI model: {self.model}")
+
         response = self.client.models.generate_content(
             model=self.model,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json"
-            }
+            contents=prompt
         )
 
-        content = json.loads(response.text)
+        raw = (response.text or "").strip()
 
-        cta = (
-            "Like this video, subscribe to our channel, "
-            "and follow for more amazing facts!"
-        )
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1]
+            raw = raw.rsplit("```", 1)[0].strip()
+
+        content = json.loads(raw)
+
+        required_fields = [
+            "title",
+            "description",
+            "tags",
+            "voiceover_script",
+            "visual_keywords"
+        ]
+
+        for field in required_fields:
+            if not content.get(field):
+                raise RuntimeError(
+                    f"Missing AI field: {field}"
+                )
 
         script = content["voiceover_script"].strip()
 
-        if not script.endswith(cta):
-            script += " " + cta
+        if not script.endswith(CTA):
+            script += " " + CTA
 
         content["voiceover_script"] = script
         content["used"] = False
 
-        print("AI script generated successfully!")
+        print("AI script generated successfully")
         print("Topic:", topic)
         print("Title:", content["title"])
 
